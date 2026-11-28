@@ -18,7 +18,7 @@
  */
 
 // options for ESLint
-/* global Components, Services, atob, Sqlite */
+/* global Components, Services, Sqlite */
 /* global Logging, rfcParser, DNS */
 /* global Deferred, toType, stringEqual, readStringFrom, PREF, getDomainFromAddr, getBaseDomainFromAddr, getLocalPartFromAddr, encodeSVGtoBase64 */
 /* exported EXPORTED_SYMBOLS, BIMI, BIMIDB */
@@ -59,6 +59,9 @@ Cu.import("resource://dkim_verifier/arhParser.jsm.js");
 Cu.import("resource://dkim_verifier/rfcParser.jsm.js");
 Cu.import("resource://dkim_verifier/dnsWrapper.jsm.js");
 Cu.import("resource://dkim_verifier/helper.jsm.js");
+// @ts-expect-error
+let CERTTOOLS = {};
+Cu.import("resource://dkim_verifier/certTools.jsm.js", CERTTOOLS);
 
 // @ts-expect-error
 let DKIM = {};
@@ -68,459 +71,6 @@ Cu.import("resource://dkim_verifier/dkimPolicy.jsm.js", DKIM);
 const PREF_BRANCH = "extensions.dkim_verifier.bimi.";
 // @ts-expect-error
 var prefs = Services.prefs.getBranch(PREF_BRANCH);
-
-let CERTTOOLS = (function() {
-
-	const log = Logging.getLogger("BIMI.CERT");
-	const RSA = {};
-	RSA.navigator = {};
-	RSA.navigator.appName = "Netscape";
-	Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/jsbn/jsbn.js", RSA, "UTF-8");
-	Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/jsbn/jsbn2.js", RSA, "UTF-8");
-	Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/jsbn/base64.js", RSA, "UTF-8");
-	Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/base64x-1.1.js", RSA, "UTF-8");
-	Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/asn1-1.0.js", RSA, "UTF-8");
-	Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/asn1hex-1.1.js", RSA, "UTF-8");
-	Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/asn1x509-1.0.js", RSA, "UTF-8");
-	Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/x509-1.1.js", RSA, "UTF-8");
-
-	/**
-	 * Computes the hash for a given string value and using algorithm and returns the hex value
-	 *
-	 * @param {String} str a value
-	 * @param {String} hashAlgorithm
-	 * @returns {String}
-	 */
-	let _getHash = function(str, hashAlgorithm) {
-		/*
-		 * Converts a string to an array bytes
-		 * characters >255 have their hi-byte silently ignored.
-		 */
-		function __rstr2byteArray(str) {
-			const res = new Array(str.length);
-			for (let i = 0; i < str.length; i++) {
-				res[i] = str.charCodeAt(i) & 0xFF;
-			}
-			return res;
-		}
-
-		// return the two-digit hexadecimal code for a byte
-		function __toHexString(charCode) {
-			return ("0" + charCode.toString(16)).slice(-2);
-		}
-
-		const hasher = Components.classes["@mozilla.org/security/hash;1"].createInstance(Components.interfaces.nsICryptoHash);
-		hasher.initWithString(hashAlgorithm);
-		const data = __rstr2byteArray(str);
-		hasher.update(data, data.length);
-		// true for base-64, false for binary data output
-		let hash = hasher.finish(false);
-		// convert the binary hash data to a hex string.
-		hash = hash.split("").map(e => __toHexString(e.charCodeAt(0))).join("");
-		return hash;
-	};
-
-	/**
-	 * Takes a Base64 encoded cert, returns the certificates fingerprint
-	 *
-	 * @param {String} certString
-	 * @returns {String}
-	 */
-	let _getFingerprint = function(certString) {
-		const b64Cert = _testPEMformat(certString) ? _convertPEMtoB64Cert(certString) : certString;
-		let rawFP = _getHash(atob(b64Cert), "sha256");
-		rawFP = rawFP.toUpperCase();
-		let fingerprint = "";
-		for (let i=0; i < rawFP.length; i++) {
-			if (i>0 && i%2 === 0) { fingerprint += ":"; }
-			fingerprint += rawFP[i];
-		}
-		return fingerprint;
-	};
-
-	/**
-	 * Takes a cert string, returns true, if it PEM certificate headers and footers, else false
-	 *
-	 * @param {String} certString
-	 * @returns {Boolean}
-	 */
-	let _testPEMformat = function(certString) {
-		return certString.match(/-----BEGIN [A-Z0-9 ]+-----/) !== null
-				&& certString.match(/-----END [A-Z0-9 ]+-----/) !== null;
-	};
-
-	/**
-	 * Takes a PEM cert (also chain) string and returns an array of cleaned Base64 certificate strings (one for each certificate)
-	 * PEM: Base64 encoded certificate(s) with
-	 * -----BEGIN CERTIFICATE----- / -----END CERTIFICATE----- marker
-	 *
-	 * @param {String} certString PEM cert(s) string
-	 * @returns {String[]} Array of Base64 encoded certificate strings
-	 */
-	let _convertPEMtoB64CertArray = function(certString) {
-		if (!certString) { return []; }
-		let dataStart = certString.match(/-----BEGIN [A-Z0-9 ]+-----/);
-		if (dataStart === null || dataStart.index === undefined) { return []; }
-		certString = certString.substring(dataStart.index);
-		certString = certString.replace(/-----BEGIN [A-Z0-9 ]+-----/g, '----');
-		certString = certString.replace(/-----END [A-Z0-9 ]+-----/g, '----');
-		certString = certString.replace(/\s+/g, '');
-		const res = [];
-		for (const cert of certString.split('----')) {
-			if (cert.trim()) {
-				res.push(cert);
-			}
-		}
-		return res;
-	};
-
-	/**
-	 * Takes a PEM cert string and returns a stripped Base64 string
-	 * PEM: Base64 encoded certificate(s) with
-	 * -----BEGIN CERTIFICATE----- / -----END CERTIFICATE----- marker
-	 *
-	 * @param {String} certString PEM cert(s) string
-	 * @returns {String} Base64 encoded certificate string
-	 */
-	let _convertPEMtoB64Cert = function(certString) {
-		return _convertPEMtoB64CertArray(certString)[0];
-	};
-
-	/**
-	 * Takes a Bas64 cert string and returns PEM string
-	 * PEM: Base64 encoded certificate with
-	 * -----BEGIN CERTIFICATE----- / -----END CERTIFICATE----- marker
-	 *
-	 * @param {String} certString Base64 cert String
-	 * @returns {String} PEM cert String
-	 */
-	let _convertB64CerttoPEM = function(certString) {
-		if (_testPEMformat(certString)) { return certString; }
-		let wrappedString = "-----BEGIN CERTIFICATE-----\n";
-		while (certString.length >= 64) {
-			wrappedString += certString.substring(0, 64) + "\n";
-			certString = certString.substring(64);
-		}
-		if (certString.length > 0) { wrappedString += certString + "\n"; }
-		wrappedString += "-----END CERTIFICATE-----\n";
-		return wrappedString;
-	};
-
-	/**
-	 * Takes an array of B64 encoded certs and returns the end entity certificate
-	 *
-	 * @param {String[]} certArray
-	 * @returns {String|null}
-	 */
-	let _getEndEntitityCert = function(certArray) {
-		for (const cert of certArray) {
-			const certDB = Cc["@mozilla.org/security/x509certdb;1"].getService(Ci.nsIX509CertDB);
-			const b64Cert = _testPEMformat(cert) ? _convertPEMtoB64Cert(cert) : cert;
-			let certObj;
-			try {
-				certObj = certDB.constructX509FromBase64(b64Cert);
-			} catch (error) {
-				log.error("The certificate data is corrupt", error);
-				return null;
-			}
-			// an end entity is not a CA
-			// @ts-expect-error
-			if (certObj.certType !== Ci.nsIX509Cert.CA_CERT) {
-				return cert;
-			}
-		}
-		return null;
-	};
-
-	/**
-	 * Takes a Base64 cert and a domain name and checks, if the cert is a BIMI cert for this domain
-	 *
-	 * @param {String} bimiCert
-	 * @param {String} domain
-	 * @returns {Boolean}
-	 */
-	let _testBIMICert = function(bimiCert, domain) {
-		const BIMI_KEY_USAGE_OID = "1.3.6.1.5.5.7.3.31";
-		const BIMI_LOGOTYPE_OID = "1.3.6.1.5.5.7.1.12";
-		const BIMI_TYPE_OID = "1.3.6.1.4.1.53087.1.13";
-		// we need a certificate as stripped PEM (Base64 cert string)
-		let b64Cert = !_testPEMformat(bimiCert) ? _convertB64CerttoPEM(bimiCert) : bimiCert;
-		const certObj = new RSA.X509();
-		try {
-			certObj.readCertPEM(b64Cert);
-		} catch (error) {
-			log.error("The certificate data is corrupt", error);
-			return false;
-		}
-		let isBIMI = false;
-		let isValidForDomain = false;
-		// Check for ExtendedKeyUsage => BIMI
-		for (const ext of certObj.getExtExtKeyUsage().array) {
-			if (stringEqual(ext, BIMI_KEY_USAGE_OID)) {
-				isBIMI = true;
-				break;
-			}
-		}
-		// Get Common Name and BIMI logo Type
-		let cn = certObj.getSubject().array.filter(el => stringEqual(el[0].type, "CN"));
-		if (cn) { cn = cn[0][0].value; }
-		let type = certObj.getSubject().array.filter(el => stringEqual(el[0].type, BIMI_TYPE_OID));
-		if (type) { type = type[0][0].value; }
-		if (isBIMI && type && certObj.getCriticalExtV(BIMI_LOGOTYPE_OID)) {
-			// The certificate has the correct extendedKeyUsage and contains the needed information
-			log.debug(`Certificate "${cn}" is a valid BIMI certificate of type ${type} and contains logo information`);
-		} else {
-			isBIMI = false;
-		}
-		// Check domain is in SAN field
-		for (const altName of certObj.getExtSubjectAltName().array) {
-			let dnsDomain = altName.dns;
-			let testDomain = domain;
-			// *. means just one level in certificates
-			if (dnsDomain.startsWith("*.")) {
-				dnsDomain = dnsDomain.substring(2);
-				testDomain = testDomain.substring(testDomain.indexOf(".") + 1);
-			}
-			if (stringEqual(dnsDomain, testDomain)) {
-				isValidForDomain = true;
-				break;
-			}
-		}
-		if (!isBIMI) {
-			log.debug(`Certificate "${cn}" is not a BIMI certificate`);
-		}
-		if (!isValidForDomain) {
-			log.debug(`Certificate "${cn}" is not valid for domain ${domain}`);
-		}
-		return isBIMI && isValidForDomain;
-	};
-
-	/**
-	 * Extracts all alternative domains from the certificate
-	 *
-	 * @param {String} bimiCert
-	 * @returns {String[]}
-	 */
-	let _getAlternativeDomainNames = function(bimiCert) {
-		let b64Cert = !_testPEMformat(bimiCert) ? _convertB64CerttoPEM(bimiCert) : bimiCert;
-		const certObj = new RSA.X509();
-		try {
-			certObj.readCertPEM(b64Cert);
-		} catch (error) {
-			log.error("The certificate data is corrupt", error);
-			return [];
-		}
-		let san = [];
-		for (const altName of certObj.getExtSubjectAltName().array) {
-			san.push(altName.dns.toLowerCase());
-		}
-		return san;
-	};
-
-	/**
-	 * Extracts embedded SVG images from BIMI certs
-	 *
-	 * For information about the Logotype extension, look at
-	 * See https://datatracker.ietf.org/doc/html/rfc3709.html
-	 *
-	 * @param {String} bimiCert
-	 * @returns {String[]}
-	 */
-	let _getBimiSVGData = function(bimiCert) {
-		const BIMI_LOGOTYPE_OID = "1.3.6.1.5.5.7.1.12";
-		const b64Cert = !_testPEMformat(bimiCert) ? _convertB64CerttoPEM(bimiCert) : bimiCert;
-		const certObj = new RSA.X509();
-		try {
-			certObj.readCertPEM(b64Cert);
-		} catch (error) {
-			log.error("The certificate data is corrupt", error);
-			return [];
-		}
-		let logoExtHex = certObj.getCriticalExtV(BIMI_LOGOTYPE_OID);
-		if (!logoExtHex) { return []; }
-		const logoExt = RSA.ASN1HEX.parse(logoExtHex[0]);
-
-		let svgImgs = [];
-		try {
-			// Check, if we have direct embedded logo information
-			if (logoExt.seq[0].tag.tag.toLowerCase() !== "a2" || // subjectLogo
-				logoExt.seq[0].tag.obj.tag.tag.toLowerCase() !== "a0") { // direct LogotypeData
-				return [];
-			}
-			// path to the logo information
-			const logotypeDataSets = logoExt.seq[0].tag.obj.tag.obj.seq[0]; // image data
-			// loop through all image sets here
-			for (const resourceSet of logotypeDataSets.seq) {
-				for (const resource of resourceSet.seq) {
-					if (resource.seq && resource.seq[0].ia5str) {
-						let imageData = resource.seq[0].ia5str.str;
-						// remove data:image/svg+xml;base64,
-						imageData = imageData.substring(imageData.indexOf("64,")+3);
-						let b64SVG = encodeSVGtoBase64(imageData);
-						if (b64SVG) { svgImgs.push(b64SVG); }
-					}
-				}
-			}
-		} catch (error) {
-			log.debug("Logotype structure of certificate is not supported");
-		}
-		return svgImgs;
-	};
-
-	/**
-	 * Extracts embedded BIMI control hashes from BIMI certs
-	 *
-	 * For information about the Logotype extension, look at
-	 * See https://datatracker.ietf.org/doc/html/rfc3709.html
-	 *
-	 * @param {String} bimiCert
-	 * @returns {HashData[]}
-	 */
-	let _getBimiHashData = function(bimiCert) {
-		const BIMI_LOGOTYPE_OID = "1.3.6.1.5.5.7.1.12";
-		const b64Cert = !_testPEMformat(bimiCert) ? _convertB64CerttoPEM(bimiCert) : bimiCert;
-		const certObj = new RSA.X509();
-		try {
-			certObj.readCertPEM(b64Cert);
-		} catch (error) {
-			log.error("The certificate data is corrupt", error);
-			return [];
-		}
-		const logoExtHex = certObj.getCriticalExtV(BIMI_LOGOTYPE_OID);
-		if (!logoExtHex) { return []; }
-		const logoExt = RSA.ASN1HEX.parse(logoExtHex[0]);
-
-		let hashObj = [];
-		try {
-			// Check, if we have direct embedded logo information
-			if (logoExt.seq[0].tag.tag.toLowerCase() !== "a2" || // subjectLogo
-				logoExt.seq[0].tag.obj.tag.tag.toLowerCase() !== "a0") { // direct LogotypeData
-				return [];
-			}
-			// path to the indicator information
-			const logotypeDataSets = logoExt.seq[0].tag.obj.tag.obj.seq[0]; // image data
-			// loop through all image sets here
-			for (const resourceSet of logotypeDataSets.seq) {
-				for (const resource of resourceSet.seq) {
-					if (resource.seq && resource.seq[0].seq) {
-						let algo = resource.seq[0].seq[0].seq[0].oid;
-						let hash = resource.seq[0].seq[1].octstr.hex;
-						log.debug("Found logo hash in certificate");
-						hashObj.push({algo: algo, hash: hash});
-					}
-				}
-			}
-		} catch (error) {
-			log.debug("Logotype structure of certificate is not supported");
-		}
-		return hashObj;
-	};
-
-	/**
-	 * Takes a cert array and checks,
-	 * - if it's a certificate chain, which ends at a trusted CA
-	 * - if the current time is in the validity period
-	 * - WARNING: We don't do any revocation checks
-	 *
-	 * Remark: Native Thunderbird mechanisms don't work, as they check validity depending on keyUsage
-	 * and the BIMI OID 1.3.6.1.5.5.7.3.31 is unknown to Thunderbird, so it will always fail
-	 *
-	 * @param {String[]} certArray array with Base64 cert strings
-	 * @returns {Promise<Boolean>} true if the certificate chain is deemed valid and trusted
-	 */
-	let _testValidity = async function _testValidity(certArray) {
-		const caCerts = await BIMIDB.getTrustedCAs();
-		const certDB = Cc["@mozilla.org/security/x509certdb;1"].getService(Ci.nsIX509CertDB);
-		const caCertArray = [];
-		const certChainArray = [];
-		const now = Date.now() * 1000;
-		try {
-			// Load certificate chain into memory
-			for (const cert of certArray) {
-				const b64Cert = _testPEMformat(cert) ? _convertPEMtoB64Cert(cert) : cert;
-				const certObj = certDB.constructX509FromBase64(b64Cert);
-				// is any certificate expired => fail
-				if (certObj.validity.notAfter < now || certObj.validity.notBefore > now) {
-					log.debug(`${certObj.commonName} is expired: ${certObj.validity.notBeforeLocalTime} - ${certObj.validity.notAfterLocalTime}`);
-					return false;
-				}
-				certChainArray.push(certObj);
-			}
-			// Load trusted CAs into memory
-			for (const cert of caCerts) {
-				const certObj = certDB.constructX509FromBase64(cert);
-				caCertArray.push(certObj);
-			}
-		} catch (error) {
-			log.error("Error creating certificate objects from B64 certificate strings");
-			return false;
-		}
-
-		let endEntity = _getEndEntitityCert(certArray);
-		// endEntity === null should never happen in a PKI scenario, as it means any cert is a CA
-		endEntity = endEntity ? endEntity : certArray[0];
-		endEntity = _testPEMformat(endEntity) ? _convertPEMtoB64Cert(endEntity) : endEntity;
-		let endEntityObj;
-		try {
-			endEntityObj = certDB.constructX509FromBase64(endEntity);
-		} catch (error) {
-			log.error("The certificate data is corrupt", error);
-			return false;
-		}
-		const certChain = endEntityObj.getChain().enumerate();
-		let topCert;
-		// find the root CA
-		while (certChain.hasMoreElements()) { topCert = certChain.getNext(); }
-		topCert = topCert.QueryInterface(Ci.nsIX509Cert);
-		if (topCert.validity.notAfter < now || topCert.validity.notBefore > now) {
-			// the most top cert of the chain (probably the root CA cert) is expired
-			log.debug(`${topCert.commonName} is expired: ${topCert.validity.notBeforeLocalTime} - ${topCert.validity.notAfterLocalTime}`);
-			return false;
-		}
-		let isTrusted = false;
-		for (const cert of caCertArray) {
-			// check if the rootCert is in the trusted list
-			if (stringEqual(cert.sha256Fingerprint, topCert.sha256Fingerprint)) {
-				log.debug(`Trusted Certificate: ${cert.commonName} >> ${certChainArray[0].commonName}`);
-				isTrusted = true;
-				break;
-			}
-		}
-		if (!isTrusted) {
-			// there was no trusted CA in caCertArray
-			log.debug(`Issuing CA ${topCert.issuerCommonName} / ${topCert.sha256Fingerprint} is NOT TRUSTED!`);
-			if (prefs.getBoolPref("addUnknownCAs")) {
-				for (const cert of certArray) {
-					if (CERTTOOLS.getFingerprint(cert) === topCert.sha256Fingerprint) {
-						BIMIDB.addCA(cert, false);
-						break;
-					}
-				}
-			}
-		}
-		return isTrusted;
-	};
-
-	let that = {
-		getHash: _getHash,
-		getFingerprint: _getFingerprint,
-		getEndEntitityCert: _getEndEntitityCert,
-		getBimiHashData: _getBimiHashData,
-		getBimiSVGData: _getBimiSVGData,
-		getAlternativeDomainNames: _getAlternativeDomainNames,
-
-		convertPEMtoB64CertArray: _convertPEMtoB64CertArray,
-		convertPEMtoB64Cert: _convertPEMtoB64Cert,
-		convertB64CerttoPEM: _convertB64CerttoPEM,
-
-		testBIMICert: _testBIMICert,
-		testValidity: _testValidity,
-		testPEMformat: _testPEMformat
-	};
-
-	return that;
-
-}());
 
 let BIMI = (function() {
 
@@ -585,7 +135,7 @@ let BIMI = (function() {
 			log.warn("Message contains more than one BIMI-Selector header, using first selector");
 		}
 		if (!dkimSigResult.signedHeaders || !dkimSigResult.signedHeaders.includes(headerName)) {
-			log.warn("The BIMI-Selector header is not signed by DKIM");
+			log.warn("The BIMI-Selector header is not signed by DKIM, using default selector");
 			return bimiSelector;
 		}
 		let bimiSelectorHdr = bimiSelectorHeaders[0];
@@ -688,7 +238,7 @@ let BIMI = (function() {
 	 * @returns {Boolean}
 	 */
 	let _compareHash = function(text, hashElement) {
-		return stringEqual(CERTTOOLS.getHash(text, hashElement.algo), hashElement.hash);
+		return stringEqual(CERTTOOLS.getHash(text, hashElement.algo, "hex"), hashElement.hash);
 	};
 
 	/**
@@ -705,6 +255,25 @@ let BIMI = (function() {
 			}
 		}
 	};
+
+	/**
+	 * Checks requirements for BIMI certs
+	 * @param {String[]} b64Certs array of cert strings
+	 * @param {String} domain domain to check, if it's included in the BIMI cert's SAN field
+	 * @returns {Promise<boolean>}
+	 */
+	 let _checkCertRequirements = async function _checkCertRequirements(b64Certs, domain) {
+		const bimiCert = CERTTOOLS.getEndEntitityCert(b64Certs);
+		const caCert = CERTTOOLS.getRootCACert(b64Certs);
+		const trustedCAs = await BIMIDB.getTrustedCAs();
+		if (caCert && !trustedCAs.includes(caCert) && prefs.getBoolPref("addUnknownCAs")) {
+			BIMIDB.addCA(caCert, false);
+			return false;
+		}
+		return bimiCert
+				&& CERTTOOLS.testBIMICert(bimiCert, domain)
+				&& CERTTOOLS.testValidity(b64Certs, trustedCAs);
+	 };
 
 	let that = {
 		/**
@@ -783,7 +352,6 @@ let BIMI = (function() {
 		* @returns {Promise<String|Null>}
 		*/
 		getBimiIndicatorOnline: async function getBimiIndicatorOnline(dkimSigResults, msg) {
-			// We already check in checkBasicRequirementsForBIMI, that sdid is defined
 			let domain = getDomainFromAddr(msg.from).toLowerCase();
 			// Lookup BIMI logo in cache
 			log.debug("Try to get BIMI logo for " + domain);
@@ -817,45 +385,38 @@ let BIMI = (function() {
 			// Only try to get the indicator if authorization information is present
 			if (!parsedBimiRecord || !parsedBimiRecord.authorization) { return null; }
 
-			let pemCertChain = await _fetchTextResource(parsedBimiRecord.authorization);
+			let pemCertChain = await _fetchTextResource(parsedBimiRecord.authorization) || [];
 
 			// Testing certificates...
-			if (!pemCertChain) { return null; }
 			const b64Certs = CERTTOOLS.convertPEMtoB64CertArray(pemCertChain);
-			const bimiCert = CERTTOOLS.getEndEntitityCert(b64Certs);
-			if (!bimiCert
-				|| !CERTTOOLS.testBIMICert(bimiCert, domain)
-				|| !await CERTTOOLS.testValidity(b64Certs)
-			) { return null; }
+			if (!_checkCertRequirements(b64Certs, domain)) { return null; }
 
 			// Fetching BIMI logo from certificate
+			const bimiCert = CERTTOOLS.getEndEntitityCert(b64Certs);
+			let result = null;
 			const svgData = CERTTOOLS.getBimiSVGData(bimiCert);
 			if (svgData.length > 0) {
-				let result = svgData[0];
-				if (prefs.getBoolPref("cacheIndicators")) {
-					await BIMIDB.addBimiIndicator(domain, result); // in case of a wildcard san
-					_addAllSANtoDB(bimiCert, result);
-				}
-				return result;
+				result = svgData[0];
 			}
 
 			// Fetching BIMI logo from internet and compare to hash
 			const svgHash = CERTTOOLS.getBimiHashData(bimiCert);
-			if (svgHash.length > 0) {
+			if (!result && svgHash.length > 0) {
 				const bimiIndicator = await _fetchTextResource(parsedBimiRecord.location);
 				if (bimiIndicator) {
 					let hashMatch = svgHash.filter(entry => _compareHash(bimiIndicator, entry));
 					if (hashMatch.length > 0) {
-						let result = encodeSVGtoBase64(bimiIndicator);
-						if (result && prefs.getBoolPref("cacheIndicators")) {
-							await BIMIDB.addBimiIndicator(domain, result); // in case of a wildcard san
-							_addAllSANtoDB(bimiCert, result);
-						}
-						return result;
+						result = encodeSVGtoBase64(bimiIndicator);
 					}
 				}
 			}
-			return null;
+
+			if (result && prefs.getBoolPref("cacheIndicators")) {
+				await BIMIDB.addBimiIndicator(domain, result); // in case of a wildcard san
+				_addAllSANtoDB(bimiCert, result);
+			}
+
+			return result;
 		}
 	};
 	return that;
@@ -994,7 +555,6 @@ let BIMIDB = (function() {
 				}
 
 				// import extensions BIMI CA certs
-				const certDB = Cc["@mozilla.org/security/x509certdb;1"].getService(Ci.nsIX509CertDB);
 				// read CAs from file
 				const jsonStr = await readStringFrom("resource://dkim_verifier_data/bimiCAs.json");
 				const bimiCAs = JSON.parse(jsonStr);
@@ -1012,13 +572,8 @@ let BIMIDB = (function() {
 					// create new internal CA objects
 					let newInternalCAs = bimiCAs.CAList.map(
 						function (b64cert) {
-							let cert;
-							try {
-								cert = certDB.constructX509FromBase64(b64cert);
-							} catch (error) {
-								log.error("Internal certificate data is corrupt", error);
-								return null;
-							}
+							let cert = CERTTOOLS.createNSIX509CertObj(b64cert);
+							if (!cert) { return null; }
 							return {
 								"cn" : cert.commonName,
 								"fingerprint" : cert.sha256Fingerprint,
@@ -1131,15 +686,9 @@ let BIMIDB = (function() {
 			// wait for DB init
 			await _initDB();
 			const conn = await Sqlite.openConnection({path: BIMI_DB_NAME});
-			const certDB = Cc["@mozilla.org/security/x509certdb;1"].getService(Ci.nsIX509CertDB);
 			const b64Cert = CERTTOOLS.testPEMformat(certString) ? CERTTOOLS.convertPEMtoB64Cert(certString) : certString;
-			let cert;
-			try {
-				cert = certDB.constructX509FromBase64(b64Cert);
-			} catch (error) {
-				log.error("The certificate data is corrupt", error);
-				return;
-			}
+			const cert = CERTTOOLS.createNSIX509CertObj(b64Cert);
+			if (!cert) { return; }
 			try {
 				let sqlRes = await conn.execute(
 					"SELECT data FROM certs\n" +
