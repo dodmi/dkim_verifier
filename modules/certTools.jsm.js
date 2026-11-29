@@ -14,13 +14,16 @@
 // options for ESLint
 /* global Components, Services, atob */
 /* global Logging, stringEqual, encodeSVGtoBase64 */
-/* exported EXPORTED_SYMBOLS, getHash, getFingerprint, getEndEntitityCert, getRootCACert, getBimiHashData, getBimiSVGData, getAlternativeDomainNames, getLogoTypeData, convertB64CerttoPEM, convertPEMtoB64Cert, convertPEMtoB64CertArray, createNSIX509CertObj, createRSAX509CertObj, testBIMICert, testPEMformat, testValidity */
+/* exported EXPORTED_SYMBOLS, getHash, getFingerprint, getCommonName, getValidNotAfter, getValidNotBefore, getEndEntitityCert, getRootCACert, getBimiHashData, getBimiSVGData, getAlternativeDomainNames, getLogoTypeData, convertB64CerttoPEM, convertPEMtoB64Cert, convertPEMtoB64CertArray , createX509CertObj, testBIMICert, testPEMformat, testValidity */
 
 "use strict";
 
 var EXPORTED_SYMBOLS = [
 	"getHash",
 	"getFingerprint",
+	"getCommonName",
+	"getValidNotBefore",
+	"getValidNotAfter",
 	"getEndEntitityCert",
 	"getRootCACert",
 	"getBimiHashData",
@@ -32,18 +35,13 @@ var EXPORTED_SYMBOLS = [
 	"convertPEMtoB64Cert",
 	"convertB64CerttoPEM",
 
-	"createRSAX509CertObj",
-	"createNSIX509CertObj",
+	"createX509CertObj",
 
 	"testBIMICert",
 	"testValidity",
 	"testPEMformat"
 ];
 
-// @ts-expect-error
-const Cc = Components.classes;
-// @ts-expect-error
-const Ci = Components.interfaces;
 // @ts-expect-error
 const Cu = Components.utils;
 
@@ -55,15 +53,9 @@ Cu.import("resource://dkim_verifier/helper.jsm.js");
 var RSA = {};
 RSA.navigator = {};
 RSA.navigator.appName = "Netscape";
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/jsbn/jsbn.js", RSA, "UTF-8");
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/jsbn/jsbn2.js", RSA, "UTF-8");
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/jsbn/base64.js", RSA, "UTF-8");
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/jsbn/base64.js", RSA, "UTF-8");
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/base64x-1.1.js", RSA, "UTF-8");
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/asn1-1.0.js", RSA, "UTF-8");
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/asn1hex-1.1.js", RSA, "UTF-8");
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/asn1x509-1.0.js", RSA, "UTF-8");
-Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/x509-1.1.js", RSA, "UTF-8");
+RSA.exports = {};
+RSA.module = { exports: RSA.exports };
+Services.scriptloader.loadSubScript("resource://dkim_verifier_3p/rsasign/jsrsasign-all.js", RSA, "UTF-8");
 
 // @ts-expect-error
 const log = Logging.getLogger("CERTTOOLS");
@@ -125,14 +117,46 @@ let getHash = function(str, hashAlgorithm, outputFormat) {
  */
 let getFingerprint = function(certString) {
 	const b64Cert = testPEMformat(certString) ? convertPEMtoB64Cert(certString) : certString;
-	let rawFP = getHash(atob(b64Cert), "sha256", "hex");
-	rawFP = rawFP.toUpperCase();
-	let fingerprint = "";
-	for (let i=0; i < rawFP.length; i++) {
-		if (i>0 && i%2 === 0) { fingerprint += ":"; }
-		fingerprint += rawFP[i];
+	const rawFP = getHash(atob(b64Cert), "sha256", "hex");
+	const fpMatcher = rawFP.toUpperCase().match(/.{2,2}/g);
+	if (fpMatcher) {
+		return fpMatcher.join(':');
 	}
-	return fingerprint;
+	return "";
+};
+
+/**
+ * Takes a Base64 encoded cert, returns the common name
+ *
+ * @param {String} certString
+ * @returns {String}
+ */
+let getCommonName = function(certString) {
+	const cert = createX509CertObj(certString);
+	const cnMatcher = cert.getSubjectString().match(/\/CN=([^/]+)/);
+	return cnMatcher.length >= 1 ? cnMatcher[1] : "";
+};
+
+/**
+ * Takes a Base64 encoded cert, returns notBefore
+ *
+ * @param {String} certString
+ * @returns {Date}
+ */
+let getValidNotBefore = function(certString) {
+	const cert = createX509CertObj(certString);
+	return RSA.zulutodate(cert.getNotBefore());
+};
+
+/**
+ * Takes a Base64 encoded cert, returns notAfter
+ *
+ * @param {String} certString
+ * @returns {Date}
+ */
+let getValidNotAfter = function(certString) {
+	const cert = createX509CertObj(certString);
+	return RSA.zulutodate(cert.getNotAfter());
 };
 
 /**
@@ -189,30 +213,11 @@ let convertPEMtoB64Cert = function(certString) {
  * @param {String} certString
  * @returns {Object|undefined}
  */
-let createRSAX509CertObj = function(certString) {
+let createX509CertObj = function(certString) {
 	const b64Cert = !testPEMformat(certString) ? convertB64CerttoPEM(certString) : certString;
 	const certObj = new RSA.X509();
 	try {
 		certObj.readCertPEM(b64Cert);
-	} catch (error) {
-		log.error("The certificate data is corrupt", error);
-		return undefined;
-	}
-	return certObj;
-};
-
-/**
- * Checks and sanitizes a certificate input string and creates a X509 cert object of type nsIX509Cert
- *
- * @param {String} certString
- * @returns {Object|undefined}
- */
-let createNSIX509CertObj = function(certString) {
-	const certDB = Cc["@mozilla.org/security/x509certdb;1"].getService(Ci.nsIX509CertDB);
-	const b64Cert = testPEMformat(certString) ? convertPEMtoB64Cert(certString) : certString;
-	let certObj;
-	try {
-		certObj = certDB.constructX509FromBase64(b64Cert);
 	} catch (error) {
 		log.error("The certificate data is corrupt", error);
 		return undefined;
@@ -248,10 +253,12 @@ let convertB64CerttoPEM = function(certString) {
  */
 let getEndEntitityCert = function(certArray) {
 	for (const cert of certArray) {
-		let certObj = createNSIX509CertObj(cert);
+		let certObj = createX509CertObj(cert);
 		// an end entity is not a CA
-		// @ts-expect-error
-		if (certObj && certObj.certType !== Ci.nsIX509Cert.CA_CERT) {
+		if (certObj
+			&& (!certObj.getExtBasicConstraints()
+				|| !certObj.getExtBasicConstraints().cA)
+			) {
 			return cert;
 		}
 	}
@@ -266,12 +273,13 @@ let getEndEntitityCert = function(certArray) {
  */
 let getRootCACert = function(certArray) {
 	for (const cert of certArray) {
-		let certObj = createNSIX509CertObj(cert);
+		let certObj = createX509CertObj(cert);
 		// an end entity is not a CA, a root CA is self signed
 		if (certObj
-			// @ts-expect-error
-			&& certObj.certType === Ci.nsIX509Cert.CA_CERT
-			&& certObj.issuerName === certObj.subjectName) {
+			&& certObj.getExtBasicConstraints()
+			&& certObj.getExtBasicConstraints().cA
+			&& certObj.getIssuerString() === certObj.getSubjectString()
+			) {
 			return cert;
 		}
 	}
@@ -290,7 +298,7 @@ let testBIMICert = function(bimiCert, domain) {
 	const BIMI_LOGOTYPE_OID = "1.3.6.1.5.5.7.1.12";
 	const BIMI_TYPE_OID = "1.3.6.1.4.1.53087.1.13";
 	// we need a certificate as stripped PEM (Base64 cert string)
-	const certObj = createRSAX509CertObj(bimiCert);
+	const certObj = createX509CertObj(bimiCert);
 	if (!certObj) { return false; }
 	let isBIMI = false;
 	let isValidForDomain = false;
@@ -342,7 +350,7 @@ let testBIMICert = function(bimiCert, domain) {
  * @returns {String[]}
  */
 let getAlternativeDomainNames = function(bimiCert) {
-	const certObj = createRSAX509CertObj(bimiCert);
+	const certObj = createX509CertObj(bimiCert);
 	if (!certObj) { return []; }
 	let san = [];
 	for (const altName of certObj.getExtSubjectAltName().array) {
@@ -362,7 +370,7 @@ let getAlternativeDomainNames = function(bimiCert) {
  */
  let getLogoTypeData = function(bimiCert) {
 	const BIMI_LOGOTYPE_OID = "1.3.6.1.5.5.7.1.12";
-	const certObj = createRSAX509CertObj(bimiCert);
+	const certObj = createX509CertObj(bimiCert);
 	if (!certObj) { return undefined; }
 	let logoExtHex = certObj.getCriticalExtV(BIMI_LOGOTYPE_OID);
 	if (!logoExtHex) { return undefined; }
@@ -398,7 +406,10 @@ let getBimiSVGData = function(bimiCert) {
 					// remove data:image/svg+xml;base64,
 					imageData = imageData.substring(imageData.indexOf("64,")+3);
 					let b64SVG = encodeSVGtoBase64(imageData);
-					if (b64SVG) { svgImgs.push(b64SVG); }
+					if (b64SVG) {
+						svgImgs.push(b64SVG);
+						log.debug("Found logo in certificate");
+					}
 				}
 			}
 		}
@@ -454,23 +465,23 @@ let getBimiHashData = function(bimiCert) {
  */
 let testValidity = function testValidity(certArray, caCerts) {
 	const caCertArray = [];
-	const certChainArray = [];
-	const now = Date.now() * 1000;
+	const certCandidateArray = [];
+	const now = Date.now();
 	try {
-		// Load certificate chain into memory
+		// Create certificate candidates
 		for (const cert of certArray) {
-			const b64Cert = testPEMformat(cert) ? convertPEMtoB64Cert(cert) : cert;
-			const certObj = createNSIX509CertObj(b64Cert);
+			const certObj = createX509CertObj(cert);
+			if (!certObj) { continue; }
 			// is any certificate expired => fail
-			if (!certObj || certObj.validity.notAfter < now || certObj.validity.notBefore > now) {
-				log.debug(`${certObj.commonName} is expired: ${certObj.validity.notBeforeLocalTime} - ${certObj.validity.notAfterLocalTime}`);
+			if (getValidNotAfter(cert).getTime() < now || getValidNotBefore(cert).getTime() > now) {
+				log.debug(`${getCommonName(cert)} is expired: ${getValidNotBefore(cert).toLocaleString()} - ${getValidNotAfter(cert).toLocaleString()}`);
 				return false;
 			}
-			certChainArray.push(certObj);
+			certCandidateArray.push(certObj);
 		}
-		// Load trusted CAs into memory
+		// Create CA certificates
 		for (const cert of caCerts) {
-			const certObj = createNSIX509CertObj(cert);
+			const certObj = createX509CertObj(cert);
 			if (certObj) { caCertArray.push(certObj); }
 		}
 	} catch (error) {
@@ -481,29 +492,50 @@ let testValidity = function testValidity(certArray, caCerts) {
 	let endEntity = getEndEntitityCert(certArray);
 	// endEntity === null should never happen in a PKI scenario, as it means any cert is a CA
 	endEntity = endEntity ? endEntity : certArray[0];
-	let endEntityObj = createNSIX509CertObj(endEntity);
-	if (!endEntityObj) { return false; }
-	const certChain = endEntityObj.getChain().enumerate();
-	let topCert;
-	// find the root CA
-	while (certChain.hasMoreElements()) { topCert = certChain.getNext(); }
-	topCert = topCert.QueryInterface(Ci.nsIX509Cert);
-	if (topCert.validity.notAfter < now || topCert.validity.notBefore > now) {
-		// the most top cert of the chain (probably the root CA cert) is expired
-		log.debug(`${topCert.commonName} is expired: ${topCert.validity.notBeforeLocalTime} - ${topCert.validity.notAfterLocalTime}`);
+	let endEntityObj = createX509CertObj(endEntity);
+	let currentCert = endEntityObj;
+	let lastCert = null;
+
+	try {
+		// walk up the certificate chain
+		while (lastCert !== currentCert) {
+			lastCert = currentCert;
+			const currentIssuer = currentCert.getIssuerString();
+			for (let i=0; i<certCandidateArray.length; i++) {
+				if (certCandidateArray[i].getSubjectString() === currentIssuer
+					 && currentCert.verifySignature(certCandidateArray[i].getPublicKey())
+					) {
+					currentCert = certCandidateArray[i];
+					certCandidateArray.splice(i, 1);
+					break;
+				}
+			}
+		}
+		// check if the top certificate issued by a trusted CA
+		for (let caCert of caCertArray) {
+			const currentIssuer = currentCert.getIssuerString();
+			if (caCert.getSubjectString() === currentIssuer
+				 && currentCert.verifySignature(caCert.getPublicKey())
+				) {
+				currentCert = caCert;
+				break;
+			}
+		}
+	} catch (error) {
+		log.error("Error building and validating certificat chain: " + error);
 		return false;
 	}
-	let isTrusted = false;
-	for (const cert of caCertArray) {
-		// check if the rootCert is in the trusted list
-		if (stringEqual(cert.sha256Fingerprint, topCert.sha256Fingerprint)) {
-			log.debug(`Trusted Certificate: ${cert.commonName} >> ${certChainArray[0].commonName}`);
-			isTrusted = true;
-			break;
-		}
+	// now, we should be at a CA cert of the trusted list, so test it
+	if (caCertArray.filter(ca => ca.hex === currentCert.hex).length === 0) {
+		log.debug(`Issuing CA ${getCommonName(RSA.hextob64(currentCert.hex))} / ${getFingerprint(RSA.hextob64(currentCert.hex))} is NOT TRUSTED!`);
+		return false;
 	}
-	if (!isTrusted) {
-		log.debug(`Issuing CA ${topCert.issuerCommonName} / ${topCert.sha256Fingerprint} is NOT TRUSTED!`);
+	// currentCert is in the trusted CA list, check if it is still valid
+	let caCert = RSA.hextob64(currentCert.hex);
+	log.debug(`Trusted Certificate: ${getCommonName(caCert)} >> ${getCommonName(endEntity)}`);
+	if (getValidNotAfter(caCert).getTime() < now || getValidNotBefore(caCert).getTime() > now) {
+		log.debug(`${getCommonName(caCert)} is expired: ${getValidNotBefore(caCert).toLocaleString()} - ${getValidNotAfter(caCert).toLocaleString()}`);
+		return false;
 	}
-	return isTrusted;
+	return true;
 };

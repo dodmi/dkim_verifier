@@ -19,7 +19,7 @@ class CATreeView extends SQLiteTreeView {
 	getCellText(row, column) {
 		var result = super.getCellText(row, column);
 		if (column.id === "expiresOn") {
-			let epoc = parseInt(result, 10)/1000;
+			let epoc = parseInt(result, 10);
 			result = new Date(epoc).toLocaleDateString();
 		}
 		return result;

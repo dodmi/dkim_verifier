@@ -372,13 +372,14 @@ let BIMI = (function() {
 				parsedBimiRecord = await _fetchBimiRecord(bimiSelector, domain);
 			}
 			// Check organizational domain if no other BIMI record is found
+			let orgDomain = null;
 			if (!parsedBimiRecord) {
-				let orgdomain = getBaseDomainFromAddr(msg.from).toLowerCase();
-				parsedBimiRecord = await _fetchBimiRecord(bimiSelector, orgdomain);
+				orgDomain = getBaseDomainFromAddr(msg.from).toLowerCase();
+				parsedBimiRecord = await _fetchBimiRecord(bimiSelector, orgDomain);
 				// Check for local part selectors in organizational domain
 				if (parsedBimiRecord && parsedBimiRecord.localPartSelectors.includes(fromAddrLocal)) {
 					bimiSelector = fromAddrLocal;
-					parsedBimiRecord = await _fetchBimiRecord(bimiSelector, orgdomain);
+					parsedBimiRecord = await _fetchBimiRecord(bimiSelector, orgDomain);
 				}
 			}
 
@@ -389,7 +390,7 @@ let BIMI = (function() {
 
 			// Testing certificates...
 			const b64Certs = CERTTOOLS.convertPEMtoB64CertArray(pemCertChain);
-			if (!_checkCertRequirements(b64Certs, domain)) { return null; }
+			if (! await _checkCertRequirements(b64Certs, orgDomain ? orgDomain : domain)) {	return null; }
 
 			// Fetching BIMI logo from certificate
 			const bimiCert = CERTTOOLS.getEndEntitityCert(b64Certs);
@@ -572,12 +573,11 @@ let BIMIDB = (function() {
 					// create new internal CA objects
 					let newInternalCAs = bimiCAs.CAList.map(
 						function (b64cert) {
-							let cert = CERTTOOLS.createNSIX509CertObj(b64cert);
-							if (!cert) { return null; }
+							if (!CERTTOOLS.createX509CertObj(b64cert)) { return null; }
 							return {
-								"cn" : cert.commonName,
-								"fingerprint" : cert.sha256Fingerprint,
-								"notAfter" : cert.validity.notAfter,
+								"cn" : CERTTOOLS.getCommonName(b64cert),
+								"fingerprint" : CERTTOOLS.getFingerprint(b64cert),
+								"notAfter" : CERTTOOLS.getValidNotAfter(b64cert).getTime(),
 								"b64cert" : b64cert
 							};
 						}
@@ -633,7 +633,7 @@ let BIMIDB = (function() {
 					"WHERE\n" +
 					"  trusted = 1 AND\n" +
 					"  expiresOn >= :now;",
-					{ "now": Date.now() * 1000 }
+					{ "now": Date.now() }
 				);
 			} finally {
 				await conn.close();
@@ -687,8 +687,7 @@ let BIMIDB = (function() {
 			await _initDB();
 			const conn = await Sqlite.openConnection({path: BIMI_DB_NAME});
 			const b64Cert = CERTTOOLS.testPEMformat(certString) ? CERTTOOLS.convertPEMtoB64Cert(certString) : certString;
-			const cert = CERTTOOLS.createNSIX509CertObj(b64Cert);
-			if (!cert) { return; }
+			if (!CERTTOOLS.createX509CertObj(b64Cert)) { return; }
 			try {
 				let sqlRes = await conn.execute(
 					"SELECT data FROM certs\n" +
@@ -702,14 +701,14 @@ let BIMIDB = (function() {
 						"INSERT INTO certs (commonName, fingerprint, expiresOn, trusted, internal, data)\n" +
 						"VALUES (:cn, :fingerprint, :notAfter, :trust, 0, :b64cert);",
 						{
-							"cn": cert.commonName,
-							"fingerprint": cert.sha256Fingerprint,
-							"notAfter": cert.validity.notAfter,
+							"cn": CERTTOOLS.getCommonName(b64Cert),
+							"fingerprint": CERTTOOLS.getFingerprint(b64Cert),
+							"notAfter": CERTTOOLS.getValidNotAfter(b64Cert).getTime(),
 							"trust": trust ? 1 : 0,
 							"b64cert": b64Cert
 						}
 					);
-					log.debug(`Added CA with fingerprint ${cert.sha256Fingerprint}`);
+					log.debug(`Added CA with fingerprint ${CERTTOOLS.getFingerprint(b64Cert)}`);
 				} else {
 					log.debug(`CA was already in database`);
 				}
