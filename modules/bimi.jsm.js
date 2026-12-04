@@ -20,7 +20,7 @@
 // options for ESLint
 /* global Components, Services, Sqlite */
 /* global Logging, rfcParser, DNS */
-/* global Deferred, toType, stringEqual, readStringFrom, PREF, getDomainFromAddr, getBaseDomainFromAddr, getLocalPartFromAddr, encodeSVGtoBase64 */
+/* global Deferred, toType, stringEqual, readStringFrom, PREF, getDomainFromAddr, getBaseDomainFromAddr, getLocalPartFromAddr, encodeSVGtoBase64, fetchWebResource, blobToText */
 /* exported EXPORTED_SYMBOLS, BIMI, BIMIDB */
 
 /**
@@ -163,53 +163,6 @@ let BIMI = (function() {
 		return bimiSelector;
 	};
 
-	/**
-	 * Fetches text data from a given url
-	 *
-	 * @param {String} url location
-	 * @returns {Promise<String|undefined>}
-	 */
-	let _fetchTextResource = async function _fetchTextResource(url) {
-		let httpResponse;
-		try {
-			httpResponse = await new Promise(function (resolve, reject) {
-				// @ts-expect-error
-				const XMLHttpRequest = Components.Constructor("@mozilla.org/xmlextras/xmlhttprequest;1", "nsIXMLHttpRequest");
-				const xhr = new XMLHttpRequest();
-				xhr.responseType = "text";
-				xhr.open("GET", url);
-				xhr.onload = function () {
-					if (this.status >= 200 && this.status < 300) {
-						resolve({
-							status: this.status,
-							result: this.response
-						});
-					} else {
-						// eslint-disable-next-line prefer-promise-reject-errors
-						reject({
-							status: this.status,
-							statusText: this.statusText
-						});
-					}
-				};
-				xhr.onerror = function () {
-					// eslint-disable-next-line prefer-promise-reject-errors
-					reject({
-						status: this.status,
-						statusText: this.statusText
-					});
-				};
-				xhr.send();
-			});
-		} catch (error) {
-			log.error(`Failed to fetch resource from ${url}`, error);
-		}
-		if (httpResponse.status < 200 || httpResponse.status >= 300) {
-			log.error(`DNS server responded with response status: ${httpResponse.statusText} (${httpResponse.status})`);
-		}
-		return httpResponse.result;
-	};
-
 	/*
 	 * Tries to fetch a BIMI record from DNS
 	 * @param {string} selector
@@ -272,7 +225,7 @@ let BIMI = (function() {
 		}
 		return bimiCert
 				&& CERTTOOLS.testBIMICert(bimiCert, domain)
-				&& CERTTOOLS.testValidity(b64Certs, trustedCAs);
+				&& CERTTOOLS.testChainValidity(b64Certs, trustedCAs, prefs.getBoolPref("checkRevocation"));
 	 };
 
 	let that = {
@@ -386,7 +339,8 @@ let BIMI = (function() {
 			// Only try to get the indicator if authorization information is present
 			if (!parsedBimiRecord || !parsedBimiRecord.authorization) { return null; }
 
-			let pemCertChain = await _fetchTextResource(parsedBimiRecord.authorization) || [];
+			const dataBlob = await fetchWebResource(parsedBimiRecord.authorization);
+			const pemCertChain = dataBlob ? await blobToText(dataBlob) : [];
 
 			// Testing certificates...
 			const b64Certs = CERTTOOLS.convertPEMtoB64CertArray(pemCertChain);
@@ -403,10 +357,10 @@ let BIMI = (function() {
 			// Fetching BIMI logo from internet and compare to hash
 			const svgHash = CERTTOOLS.getBimiHashData(bimiCert);
 			if (!result && svgHash.length > 0) {
-				const bimiIndicator = await _fetchTextResource(parsedBimiRecord.location);
-				if (bimiIndicator) {
-					let hashMatch = svgHash.filter(entry => _compareHash(bimiIndicator, entry));
-					if (hashMatch.length > 0) {
+				const dataBlob = await fetchWebResource(parsedBimiRecord.location);
+				if (dataBlob) {
+					const bimiIndicator = await blobToText(dataBlob);
+					if (svgHash.some(entry => _compareHash(bimiIndicator, entry))) {
 						result = encodeSVGtoBase64(bimiIndicator);
 					}
 				}

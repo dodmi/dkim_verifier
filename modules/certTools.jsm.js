@@ -13,8 +13,8 @@
 
 // options for ESLint
 /* global Components, Services, atob */
-/* global Logging, stringEqual, encodeSVGtoBase64 */
-/* exported EXPORTED_SYMBOLS, getHash, getFingerprint, getCommonName, getValidNotAfter, getValidNotBefore, getEndEntitityCert, getRootCACert, getBimiHashData, getBimiSVGData, getAlternativeDomainNames, getLogoTypeData, convertB64CerttoPEM, convertPEMtoB64Cert, convertPEMtoB64CertArray , createX509CertObj, testBIMICert, testPEMformat, testValidity */
+/* global Logging, stringEqual, encodeSVGtoBase64, fetchWebResource, blobToArrayBuffer */
+/* exported EXPORTED_SYMBOLS, getHash, getFingerprint, getCommonName, getValidNotAfter, getValidNotBefore, getEndEntitityCert, getRootCACert, getBimiHashData, getBimiSVGData, getAlternativeDomainNames, getLogoTypeData, convertB64CerttoPEM, convertPEMtoB64Cert, convertPEMtoB64CertArray, createX509CertObj, testBIMICert, testPEMformat, testCertValidity, testChainValidity */
 
 "use strict";
 
@@ -38,7 +38,8 @@ var EXPORTED_SYMBOLS = [
 	"createX509CertObj",
 
 	"testBIMICert",
-	"testValidity",
+	"testCertValidity",
+	"testChainValidity",
 	"testPEMformat"
 ];
 
@@ -451,30 +452,68 @@ let getBimiHashData = function(bimiCert) {
 };
 
 /**
- * Takes a cert array and checks,
- * - if it's a certificate chain, which ends at a trusted CA
+ * Takes a base 64 cert and checks, if the current time is in the validity period
+ *
+ * @param {String} cert string
+ * @param {Boolean} checkCRL
+ * @returns {Promise<Boolean>} true if the certificate is valid concerning the current time
+ */
+let testCertValidity = async function testCertValidity(cert, checkCRL) {
+	const now = Date.now();
+	const certObj = createX509CertObj(cert);
+	if (!certObj
+		|| getValidNotAfter(cert).getTime() < now
+		|| getValidNotBefore(cert).getTime() > now
+	) { return false; }
+	if (!checkCRL) { return true; }
+	const crlUrls = certObj.getExtCRLDistributionPointsURI();
+	if (!crlUrls) {
+		log.warn("Certificate '" + getCommonName(cert) + "' doesn't contain CRL information");
+		return true;
+	}
+	for (const crlUrl of crlUrls) {
+		const crlDataBlob = await fetchWebResource(crlUrl);
+		if (crlDataBlob) {
+			const crlData = await blobToArrayBuffer(crlDataBlob);
+			const crlHexData = RSA.ArrayBuffertohex(crlData);
+			const crl = new RSA.X509CRL(crlHexData);
+			if (crl.findRevCert(convertB64CerttoPEM(cert))) {
+				log.warn("The certificate has been revoked: " + getCommonName(cert));
+				return false;
+				// eslint-disable-next-line no-else-return
+			} else {
+				return true;
+			}
+		}
+	}
+	log.warn("Could not retrieve CRL data for certificate '" + getCommonName(cert) + "'");
+	return true;
+};
+
+/**
+ * Takes a cert array and an array of trusted CAs and checks,
+ * - if cert array contains a certificate chain, which ends at a trusted CA
  * - if the current time is in the validity period
- * - WARNING: We don't do any revocation checks
  *
  * Remark: Native Thunderbird mechanisms don't work, as they check validity depending on keyUsage
  * and the BIMI OID 1.3.6.1.5.5.7.3.31 is unknown to Thunderbird, so it will always fail
  *
  * @param {String[]} certArray array with Base64 cert strings
  * @param {String[]} caCerts array with Base64 cert strings for trusted CAs
- * @returns {Boolean} true if the certificate chain is deemed valid and trusted
+ * @param {Boolean} checkCRL
+ * @returns {Promise<Boolean>} true if the certificate chain is deemed valid and trusted
  */
-let testValidity = function testValidity(certArray, caCerts) {
+let testChainValidity = async function testChainValidity(certArray, caCerts, checkCRL) {
 	const caCertArray = [];
 	const certCandidateArray = [];
-	const now = Date.now();
 	try {
 		// Create certificate candidates
 		for (const cert of certArray) {
 			const certObj = createX509CertObj(cert);
 			if (!certObj) { continue; }
-			// is any certificate expired => fail
-			if (getValidNotAfter(cert).getTime() < now || getValidNotBefore(cert).getTime() > now) {
-				log.debug(`${getCommonName(cert)} is expired: ${getValidNotBefore(cert).toLocaleString()} - ${getValidNotAfter(cert).toLocaleString()}`);
+			// is any certificate expired (or revoked if checkCRL = true) => fail
+			if (!await testCertValidity(cert, checkCRL)) {
+				log.debug(`${getCommonName(cert)} is revoked or expired: ${getValidNotBefore(cert).toLocaleString()} - ${getValidNotAfter(cert).toLocaleString()}`);
 				return false;
 			}
 			certCandidateArray.push(certObj);
@@ -485,7 +524,7 @@ let testValidity = function testValidity(certArray, caCerts) {
 			if (certObj) { caCertArray.push(certObj); }
 		}
 	} catch (error) {
-		log.error("Error creating certificate objects from B64 certificate strings");
+		log.error("Error creating or validating certificate objects from B64 certificate strings: " + error);
 		return false;
 	}
 
@@ -526,14 +565,15 @@ let testValidity = function testValidity(certArray, caCerts) {
 		return false;
 	}
 	// now, we should be at a CA cert of the trusted list, so test it
-	if (caCertArray.filter(ca => ca.hex === currentCert.hex).length === 0) {
+	if (!caCertArray.some(ca => ca.hex === currentCert.hex)) {
 		log.debug(`Issuing CA ${getCommonName(RSA.hextob64(currentCert.hex))} / ${getFingerprint(RSA.hextob64(currentCert.hex))} is NOT TRUSTED!`);
 		return false;
 	}
 	// currentCert is in the trusted CA list, check if it is still valid
 	let caCert = RSA.hextob64(currentCert.hex);
 	log.debug(`Trusted Certificate: ${getCommonName(caCert)} >> ${getCommonName(endEntity)}`);
-	if (getValidNotAfter(caCert).getTime() < now || getValidNotBefore(caCert).getTime() > now) {
+	// We check a root CA, which signs the CRL if it's compromised
+	if (!await testCertValidity(caCert, false)) {
 		log.debug(`${getCommonName(caCert)} is expired: ${getValidNotBefore(caCert).toLocaleString()} - ${getValidNotAfter(caCert).toLocaleString()}`);
 		return false;
 	}

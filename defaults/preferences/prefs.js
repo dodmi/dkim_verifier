@@ -134,6 +134,7 @@ pref("extensions.dkim_verifier.display.favicon.preferInternalIcon", true);
 pref("extensions.dkim_verifier.bimi.enable", 1);
 pref("extensions.dkim_verifier.bimi.cacheIndicators", true);
 pref("extensions.dkim_verifier.bimi.updateInterval", 6);
+pref("extensions.dkim_verifier.bimi.checkRevocation", true);
 pref("extensions.dkim_verifier.bimi.addUnknownCAs", false);
 
 ////////////////////////////////////////////////////////////////////////////////

@@ -12,9 +12,9 @@
  */
 
 // options for ESLint
-/* global Components, FileUtils, NetUtil, Services, btoa, atob, setTimeout */
+/* global Components, FileUtils, NetUtil, FileReader, Services, btoa, atob, setTimeout */
 /* global Logging */
-/* exported EXPORTED_SYMBOLS, addrIsInDomain, addrIsInDomain2, domainIsInDomain, getBaseDomainFromAddr, getDomainFromAddr, getLocalPartFromAddr, encodeBase64Url, encodeSVGtoBase64, PREF, readStringFrom, stringEndsWith, stringEqual, copy, toType, tryGetString, tryGetFormattedString, writeStringToTmpFile, DKIM_SigError, DKIM_TempError, DKIM_Error, sleep */
+/* exported EXPORTED_SYMBOLS, addrIsInDomain, addrIsInDomain2, domainIsInDomain, getBaseDomainFromAddr, getDomainFromAddr, getLocalPartFromAddr, encodeBase64Url, encodeSVGtoBase64, PREF, readStringFrom, fetchWebResource, blobToArrayBuffer, blobToText, stringEndsWith, stringEqual, copy, toType, tryGetString, tryGetFormattedString, writeStringToTmpFile, DKIM_SigError, DKIM_TempError, DKIM_Error, sleep */
 
 "use strict";
 
@@ -31,6 +31,9 @@ var EXPORTED_SYMBOLS = [
 	"encodeSVGtoBase64",
 	"PREF",
 	"readStringFrom",
+	"fetchWebResource",
+	"blobToArrayBuffer",
+	"blobToText",
 	"stringEndsWith",
 	"stringEqual",
 	"copy",
@@ -355,6 +358,72 @@ function readStringFrom(aSource) {
 	});
 
 	return defer.promise;
+}
+
+/**
+ * Fetches data from an URL and returns a data blob
+ *
+ * @param {String} url The resource to download
+ * @returns {Promise<Blob|null>}
+ */
+function fetchWebResource(url) {
+	return new Promise((resolve, reject) => {
+		// @ts-expect-error
+		const XMLHttpRequest = Components.Constructor("@mozilla.org/xmlextras/xmlhttprequest;1", "nsIXMLHttpRequest");
+		const xhr = new XMLHttpRequest();
+		xhr.responseType = "blob";
+		xhr.open("GET", url);
+
+		xhr.onload = function() {
+			if (this.status >= 200 && this.status < 300) {
+				resolve(this.response);
+			} else {
+				log.error("HTTP error " + this.status + ": " + this.statusText);
+				// eslint-disable-next-line prefer-promise-reject-errors
+				reject(null);
+			}
+		};
+
+		xhr.onerror = function() {
+			log.error("Error while trying to fetch data from " + url);
+			// eslint-disable-next-line prefer-promise-reject-errors
+			reject(null);
+		};
+
+		xhr.send();
+	});
+}
+
+/*
+ * decodes a data blob to an UTF8-String
+ *
+ * @param {Blob} data blob (downloaded with fetchAsBlob)
+ * @returns {Promise<String|null>}
+ */
+function blobToText(blob) {
+	return new Promise((resolve, reject) => {
+		let reader = new FileReader();
+		reader.onload = () => resolve(reader.result);
+		// eslint-disable-next-line prefer-promise-reject-errors
+		reader.onerror = () => reject(null);
+		reader.readAsText(blob, "UTF-8");
+	});
+}
+
+/*
+ * decodes a data blob to an ArrayBuffer
+ *
+ * @param {Blob} data blob (downloaded with fetchAsBlob)
+ * @returns {Promise<arrayBuffer|null>}
+ */
+function blobToArrayBuffer(blob) {
+	return new Promise((resolve, reject) => {
+		let reader = new FileReader();
+		reader.onload = () => resolve(reader.result);
+		// eslint-disable-next-line prefer-promise-reject-errors
+		reader.onerror = () => reject(null);
+		reader.readAsArrayBuffer(blob);
+	});
 }
 
 /**
