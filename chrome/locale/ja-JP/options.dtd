@@ -86,6 +86,7 @@
 <!ENTITY display.bimi.updateInterval.label "Refresh BIMI logos after:">
 <!ENTITY display.bimi.updateInterval.value.0.label "never">
 <!ENTITY display.bimi.updateMonths.label "Months">
+<!ENTITY display.bimi.checkRevocation.label "Check if certificate has been revoked">
 <!ENTITY display.bimi.addUnknownCAs.label "Add unknown CAs">
 <!ENTITY display.bimi.unknownCAsHint.label "Hint: Automatically added certificate authorities are not trusted by default">
 <!ENTITY display.bimi.bimiCABtn.label "Manage BIMI CAs">

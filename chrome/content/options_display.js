@@ -17,6 +17,7 @@ let gDKIMOptionsDisplayPane = {
 		bimiEnable : null,
 		cacheBimi : null,
 		reloadBimi : null,
+		checkRevocation : null,
 		addBimiCa : null
 	},
 
@@ -34,6 +35,7 @@ let gDKIMOptionsDisplayPane = {
 		gDKIMOptionsDisplayPane.domElements.bimiEnable = document.getElementById("display.icons.bimiEnable");
 		gDKIMOptionsDisplayPane.domElements.cacheBimi = document.getElementById("display.icons.cacheBimi");
 		gDKIMOptionsDisplayPane.domElements.reloadBimi = document.getElementById("display.icons.reloadBimi");
+		gDKIMOptionsDisplayPane.domElements.checkRevocation = document.getElementById("display.icons.checkRevocation");
 		gDKIMOptionsDisplayPane.domElements.addBimiCa = document.getElementById("display.icons.addBimiCa");
 		gDKIMOptionsDisplayPane.toggleIconsOptionsEnabled();
 
@@ -57,6 +59,7 @@ let gDKIMOptionsDisplayPane = {
 		gDKIMOptionsDisplayPane.domElements.bimiEnable.disabled = allDisabled;
 		gDKIMOptionsDisplayPane.domElements.cacheBimi.disabled = allDisabled || bimiOnlineDisabled;
 		gDKIMOptionsDisplayPane.domElements.reloadBimi.disabled = allDisabled || bimiOnlineDisabled || bimiCacheDisabled;
+		gDKIMOptionsDisplayPane.domElements.checkRevocation.disabled = allDisabled || bimiOnlineDisabled;
 		gDKIMOptionsDisplayPane.domElements.addBimiCa.disabled = allDisabled || bimiOnlineDisabled;
 	}
 };

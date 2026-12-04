@@ -90,6 +90,9 @@
 		<preference id="pref_display.bimi.updateInterval"
 		            name="extensions.dkim_verifier.bimi.updateInterval"
 		            type="int"/>
+		<preference id="pref_display.bimi.checkRevocation"
+		            name="extensions.dkim_verifier.bimi.checkRevocation"
+		            type="bool"/>
 		<preference id="pref_display.bimi.addUnknownCAs"
 		            name="extensions.dkim_verifier.bimi.addUnknownCAs"
 		            type="bool"/>
@@ -282,6 +285,8 @@
 						</menulist>
 						<label>&display.bimi.updateMonths.label;</label>
 					</hbox>
+					<checkbox id="display.icons.checkRevocation" preference="pref_display.bimi.checkRevocation"
+						  label="&display.bimi.checkRevocation.label;"/>
 					<checkbox id="display.icons.addBimiCa" preference="pref_display.bimi.addUnknownCAs"
 						  label="&display.bimi.addUnknownCAs.label;"/>
 					<label>&display.bimi.unknownCAsHint.label;</label>
